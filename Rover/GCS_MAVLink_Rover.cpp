@@ -592,6 +592,14 @@ void GCS_MAVLINK_Rover::handle_message(const mavlink_message_t &msg)
         handle_set_position_target_global_int(msg);
         break;
 
+#if AP_SCRIPTING_ENABLED
+    case MAVLINK_MSG_ID_V2_EXTENSION:
+        if (!rover.mode_auto.handle_usv_sampling_message(msg, *this)) {
+            GCS_MAVLINK::handle_message(msg);
+        }
+        break;
+#endif
+
     // USV payload: cache NAMED_VALUE_FLOAT from companion computer,
     // then re-send to all GCS via scheduler task usv_telemetry_send().
     case MAVLINK_MSG_ID_NAMED_VALUE_FLOAT: {
@@ -605,20 +613,6 @@ void GCS_MAVLINK_Rover::handle_message(const mavlink_message_t &msg)
         }
         char name[11] {};
         strncpy(name, p.name, sizeof(name) - 1);
-
-        if (strcmp(name, "USV_DONE") == 0 || strcmp(name, "USV_FAIL") == 0) {
-            // companion computer signals sampling complete
-            if (p.value < 1 || p.value > 65535 || p.value > floorf(p.value)) {
-                break;
-            }
-            if (strcmp(name, "USV_FAIL") == 0) {
-                rover.mode_auto.usv_sampling_failed(static_cast<uint16_t>(p.value));
-            } else {
-                rover.mode_auto.nav_script_time_done(static_cast<uint16_t>(p.value));
-            }
-            GCS_MAVLINK::handle_message(msg);
-            break; // completion messages must not keep measurement telemetry alive
-        }
 
         const bool first_payload = rover.usv_payload.seen == 0;
         if (!rover.usv_payload.update(name, p.value, AP_HAL::millis())) {

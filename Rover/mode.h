@@ -288,7 +288,9 @@ public:
     // lua accessors for nav script time support
     bool nav_script_time(uint16_t &id, uint8_t &cmd, float &arg1, float &arg2, int16_t &arg3, int16_t &arg4);
     void nav_script_time_done(uint16_t id);
-    void usv_sampling_failed(uint16_t id);
+#if AP_SCRIPTING_ENABLED
+    bool handle_usv_sampling_message(const mavlink_message_t &msg, GCS_MAVLINK &link);
+#endif
 
     // 
     void init_reversed_flag() override {
@@ -322,6 +324,7 @@ protected:
         Guided,            // handover control to external navigation system from within auto mode
         Stop,              // stop the vehicle as quickly as possible
         NavScriptTime,     // accept targets from lua scripts while NAV_SCRIPT_TIME commands are executing
+        Sampling,          // hold the sampling waypoint within AUTO
         Circle,            // circle a given location
     } _submode;
 
@@ -363,6 +366,27 @@ private:
 #if AP_SCRIPTING_ENABLED
     void do_nav_script_time(const AP_Mission::Mission_Command& cmd);
     bool verify_nav_script_time();
+    enum class SampleMessage : uint8_t {
+        Offer = 1, Ready, Start, Accepted, Done, Skip, FailedLoiter, FailedHold, Cancel
+    };
+    void start_usv_sampling(const AP_Mission::Mission_Command &cmd);
+    bool send_usv_sampling(SampleMessage type) const;
+    void stop_usv_sampling(const char *reason, bool loiter = false);
+    bool verify_usv_sampling();
+
+    bool wp_followed_by_sampling;
+    struct {
+        Location waypoint;
+        uint64_t token;
+        uint16_t waypoint_seq;
+        uint16_t waypoint_index;
+        uint16_t timeout_s;
+        uint32_t stable_since_ms;
+        uint32_t offer_sent_ms;
+        uint32_t start_sent_ms;
+        uint32_t owner_seen_ms;
+        GCS_MAVLINK *reply_link;
+    } usv_sample {};
 #endif
 
     bool waiting_to_start;  // true if waiting for EKF origin before starting mission
@@ -653,6 +677,7 @@ public:
 
     // methods that affect movement of the vehicle in this mode
     void update() override;
+    void set_target(const Location &target) { _destination = target; }
 
     // attributes of the mode
     bool is_autopilot_mode() const override { return true; }

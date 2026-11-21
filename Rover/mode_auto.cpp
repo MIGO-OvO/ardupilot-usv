@@ -36,6 +36,12 @@ bool ModeAuto::_enter()
 
 void ModeAuto::_exit()
 {
+#if AP_SCRIPTING_ENABLED
+    if (_submode == SubMode::Sampling && usv_sample.start_sent_ms != 0 && !nav_scripting.done) {
+        send_usv_sampling(SampleMessage::Cancel);
+    }
+    usv_sample.token = 0;
+#endif
     // stop running the mission
     if (mission.state() == AP_Mission::MISSION_RUNNING) {
         mission.stop();
@@ -121,6 +127,7 @@ void ModeAuto::update()
             break;
 
         case SubMode::Loiter:
+        case SubMode::Sampling:
             rover.mode_loiter.update();
             break;
 
@@ -168,6 +175,7 @@ float ModeAuto::wp_bearing() const
     case SubMode::RTL:
         return rover.mode_rtl.wp_bearing();
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.wp_bearing();
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -192,6 +200,7 @@ float ModeAuto::nav_bearing() const
     case SubMode::RTL:
         return rover.mode_rtl.nav_bearing();
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.nav_bearing();
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -216,6 +225,7 @@ float ModeAuto::crosstrack_error_m() const
     case SubMode::RTL:
         return rover.mode_rtl.crosstrack_error_m();
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.crosstrack_error_m();
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -240,6 +250,7 @@ float ModeAuto::get_desired_lat_accel() const
     case SubMode::RTL:
         return rover.mode_rtl.get_desired_lat_accel();
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.get_desired_lat_accel();
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -265,6 +276,7 @@ float ModeAuto::get_distance_to_destination() const
     case SubMode::RTL:
         return rover.mode_rtl.get_distance_to_destination();
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.get_distance_to_destination();
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -294,6 +306,7 @@ bool ModeAuto::get_desired_location(Location& destination) const
     case SubMode::RTL:
         return rover.mode_rtl.get_desired_location(destination);
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.get_desired_location(destination);
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -335,6 +348,7 @@ bool ModeAuto::reached_destination() const
         return rover.mode_rtl.reached_destination();
         break;
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.reached_destination();
         break;
     case SubMode::Guided:
@@ -361,6 +375,7 @@ bool ModeAuto::set_desired_speed(float speed_ms)
     case SubMode::RTL:
         return rover.mode_rtl.set_desired_speed(speed_ms);
     case SubMode::Loiter:
+    case SubMode::Sampling:
         return rover.mode_loiter.set_desired_speed(speed_ms);
     case SubMode::Guided:
     case SubMode::NavScriptTime:
@@ -402,19 +417,6 @@ void ModeAuto::nav_script_time_done(uint16_t id)
 #if AP_SCRIPTING_ENABLED
     if ((_submode == SubMode::NavScriptTime) && (id == nav_scripting.id)) {
         nav_scripting.done = true;
-    }
-#endif
-}
-
-void ModeAuto::usv_sampling_failed(uint16_t id)
-{
-#if AP_SCRIPTING_ENABLED
-    if (rover.control_mode == this && _submode == SubMode::NavScriptTime &&
-        nav_scripting.command == 1 && id == nav_scripting.id) {
-        nav_scripting.done = false;
-        start_stop();
-        rover.set_mode(rover.mode_hold, ModeReason::FAILSAFE);
-        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "USV: sampling failed/cancelled, HOLD");
     }
 #endif
 }
@@ -525,6 +527,14 @@ void ModeAuto::send_guided_position_target()
 /********************************************************************************/
 bool ModeAuto::start_command(const AP_Mission::Mission_Command& cmd)
 {
+#if AP_SCRIPTING_ENABLED
+    if (_submode == SubMode::Sampling && !nav_scripting.done && AP_Mission::is_nav_cmd(cmd)) {
+        if (usv_sample.start_sent_ms != 0) {
+            send_usv_sampling(SampleMessage::Cancel);
+        }
+        start_stop();
+    }
+#endif
     switch (cmd.id) {
     case MAV_CMD_NAV_WAYPOINT:  // Navigate to Waypoint
         return do_nav_wp(cmd, false);
@@ -764,9 +774,15 @@ bool ModeAuto::do_nav_wp(const AP_Mission::Mission_Command& cmd, bool always_sto
         always_stop_at_destination = true;
     }
 
-    // do not add next wp if there are no more navigation commands
     AP_Mission::Mission_Command next_cmd;
-    if (always_stop_at_destination || !mission.get_next_nav_cmd(cmd.index+1, next_cmd)) {
+    const bool has_next = !always_stop_at_destination && mission.get_next_nav_cmd(cmd.index+1, next_cmd);
+#if AP_SCRIPTING_ENABLED
+    wp_followed_by_sampling = rover.is_boat() && cmd.id == MAV_CMD_NAV_WAYPOINT && has_next &&
+                              next_cmd.id == MAV_CMD_NAV_SCRIPT_TIME &&
+                              next_cmd.content.nav_script_time.command == 1;
+    always_stop_at_destination |= wp_followed_by_sampling;
+#endif
+    if (always_stop_at_destination || !has_next) {
         // single destination
         if (!set_desired_location(cmdloc)) {
             return false;
@@ -849,6 +865,20 @@ void ModeAuto::do_nav_set_yaw_speed(const AP_Mission::Mission_Command& cmd)
 /********************************************************************************/
 bool ModeAuto::verify_nav_wp(const AP_Mission::Mission_Command& cmd)
 {
+#if AP_SCRIPTING_ENABLED
+    // A sampling waypoint hands off to its own station-keeping controller.
+    // Use the same acceptance radius both here and before starting the pump.
+    if (wp_followed_by_sampling) {
+        if (!check_trigger()) {
+            return false;
+        }
+        Location waypoint = cmd.content.location;
+        waypoint.sanitize(rover.current_loc);
+        if (rover.current_loc.get_distance(waypoint) <= g2.loit_radius) {
+            return true;
+        }
+    }
+#endif
     // exit immediately if we haven't reached the destination
     if (!reached_destination()) {
         return false;
@@ -1051,8 +1081,11 @@ void ModeAuto::do_guided_limits(const AP_Mission::Mission_Command& cmd)
 // start accepting position, velocity and acceleration targets from lua scripts
 void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
 {
-    // The command type must also be current when guided initialisation fails.
     nav_scripting.command = cmd.content.nav_script_time.command;
+    if (nav_scripting.command == 1) {
+        start_usv_sampling(cmd);
+        return;
+    }
     // call regular guided flight mode initialisation
     if (rover.mode_guided.enter()) {
         _submode = SubMode::NavScriptTime;
@@ -1067,18 +1100,7 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
         nav_scripting.arg2 = cmd.content.nav_script_time.arg2.get();
         nav_scripting.arg3 = cmd.content.nav_script_time.arg3;
         nav_scripting.arg4 = cmd.content.nav_script_time.arg4;
-        if (nav_scripting.command == 1) {
-            gcs().send_named_float("USV_SMPL", float(nav_scripting.id));
-            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "USV: sampling id=%u", nav_scripting.id);
-        }
     } else {
-        if (cmd.content.nav_script_time.command == 1) {
-            nav_scripting.done = false;
-            start_stop();
-            rover.set_mode(rover.mode_hold, ModeReason::FAILSAFE);
-            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "USV: sampling start failed, HOLD");
-            return;
-        }
         // for safety we set nav_scripting to done to protect against the mission getting stuck
         nav_scripting.done = true;
     }
@@ -1088,21 +1110,7 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
 bool ModeAuto::verify_nav_script_time()
 {
     if (nav_scripting.command == 1) {
-        const uint32_t now = AP_HAL::millis();
-        const uint32_t elapsed = now - nav_scripting.start_ms;
-        const uint32_t timeout_ms = uint32_t(nav_scripting.timeout_s > 0 ? nav_scripting.timeout_s : 255) * 1000U;
-        const bool link_lost = elapsed > 3000U &&
-            (rover.usv_payload.last_update_ms == 0 || now - rover.usv_payload.last_update_ms > 3000U);
-        if (elapsed > timeout_ms || link_lost) {
-            // A timeout/lost companion is not a successful sample or an explicit SKIP.
-            nav_scripting.done = false;
-            start_stop();
-            rover.set_mode(rover.mode_hold, ModeReason::FAILSAFE);
-            gcs().send_named_float("USV_FAIL", float(nav_scripting.id));
-            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "USV: sampling timeout/link loss, HOLD");
-            return false;
-        }
-        return nav_scripting.done;
+        return verify_usv_sampling();
     }
     // if done or timeout then return true
     if (nav_scripting.done ||

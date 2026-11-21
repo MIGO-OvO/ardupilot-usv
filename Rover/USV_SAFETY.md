@@ -1,16 +1,11 @@
-# USV safety1 integration
+# USV waypoint sampling
 
-AI-assisted change; source/host tests do not constitute vehicle acceptance.
+Set `FRAME_CLASS=2` for a boat. Place `MAV_CMD_NAV_SCRIPT_TIME` with `param1=1` after the sampling waypoint. AUTO approaches that waypoint as a stopping destination and can hand off to LOITER as it enters `LOIT_RADIUS`. The LOITER target is the waypoint. The companion start sequence begins after 3 continuous seconds within that radius at no more than 0.15 m/s and 0.08 rad/s yaw rate. The FCU heartbeat reports AUTO throughout an active sampling leg.
 
-- Only `NAV_SCRIPT_TIME(command=1)` changes timeout semantics. It enters HOLD on timeout or companion payload silence (>3 s after starting), rather than advancing the mission. A zero timeout is bounded to 255 seconds for this command. Other script commands retain upstream semantics.
-- A matching `USV_DONE` still releases a successful or explicitly skipped sample. A matching `USV_FAIL` cancels it only while AUTO is currently executing that USV sample. Late failures do not override operator-selected MANUAL/RTL. Timeout/link loss also emits `USV_FAIL` to cancel the detector through the ROS bridge.
-- Payload/control named values must come from this vehicle's sysid and component 191. Non-finite values, unrelated named values and malformed completion IDs do not refresh the payload watchdog.
-- HOLD is not a claim of position hold. Confirm actual hull motion and propulsion behaviour on the specific vehicle.
-- Source sysid must match ROS/MAVROS. The current QGC and FCU contract fixes payload component 191. Do not change one endpoint alone.
-- There is no persistent cross-reboot transaction identity or end-to-end completion ACK. Stop the whole sampling chain before updating; packet loss must result in a safe hold, not inferred success.
+`param3=1..2048` sets the total deadline in whole seconds. `param3=0` uses the legacy `param2` deadline, defaulting to 255 seconds when both fields are zero. Other Lua command types keep their existing semantics.
 
-Run `python3 -B tests/test_usv_sampling_safety.py` on Linux/WSL (requires g++), then build Rover for SITL and Pixhawk6C. The host test compiles the actual verifier body with a fake HAL/rover and covers timeout, companion loss and unrelated-script compatibility; it does not execute the full autopilot.
+`V2_EXTENSION 31021` carries the same-system exchange between autopilot component 1 and companion component 191. READY identifies the link on which the FCU can transmit START once. Each sample carries a 64-bit token, a sample ID and both waypoint indices. A matching DONE or explicit SKIP advances the mission. A confirmed failure may keep LOITER on the waypoint. Navigation loss, a missing companion or owner renewal, an unconfirmed start and a deadline expiry enter HOLD and cancel the corresponding attempt. Leaving AUTO cancels the attempt and keeps the selected mode. Terminal delivery is bounded.
 
-Before deployment test normal completion, explicit SKIP, cancellation, timeout, companion loss, mode-command failure and reboot/ID reuse in SITL and on a restrained bench. Record matched ROS/QGC/detector commits and actual output/mode evidence.
+Run `python3 -B tests/test_usv_sampling_safety.py` on Linux or WSL with g++. Then build Rover for SITL and Pixhawk6C. Run `python3 -B tests/check_usv_sitl_sampling.py --binary build/sitl/bin/ardurover` to exercise the sampling exchange on loopback, including completion, skip, deadlines, link loss and operator takeover.
 
-Local-only runtime smoke: `python3 -B tests/check_usv_sitl_sampling.py --binary build/usv-safety-sitl/sitl/bin/ardurover --scenario all`. This creates its own Rover simulator (default instance 178), temporary storage and loopback UDP endpoint; it never connects to an existing vehicle. The six scenarios cover success, cancellation, timeout, companion loss, MANUAL takeover and RTL takeover. Timeout/loss checks also require a same-ID failure notice and no advancement after a late completion. Passing these scenarios is not bench/boat acceptance.
+Before water testing, update ArduRover together with the ROS bridge, trigger and pump nodes. On the bench verify a single detector start, cancellation, and confirmed stop for the corresponding attempt. On the water compare the logged hull position and outputs to the target. `LOIT_RADIUS`, `LOIT_SPEED_GAIN` and `LOIT_TYPE` govern the position correction. Confirm the settings with the vessel and expected current.

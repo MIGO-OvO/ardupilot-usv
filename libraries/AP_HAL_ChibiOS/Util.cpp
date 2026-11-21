@@ -708,30 +708,18 @@ void Util::timer_info(ExpandingString &str)
  */
 bool Util::get_random_vals(uint8_t* data, size_t size)
 {
+    size_t filled = 0;
 #if HAL_USE_HW_RNG && defined(RNG)
-    size_t true_random_vals = stm32_rand_generate_nonblocking(data, size);
-    if (true_random_vals != size) {
-        if (!(true_random_vals % 2)) {
-            data[true_random_vals] = (uint8_t)(get_random16() & 0xFF);
-            true_random_vals++;
-        }
-        while(true_random_vals < size) {
-            uint16_t val = get_random16();
-            memcpy(&data[true_random_vals], &val, sizeof(uint16_t));
-            true_random_vals+=sizeof(uint16_t);
-        }
-    }
-#else
-    size_t true_random_vals = 0;
-    while(true_random_vals < size) {
-        uint16_t val = get_random16();
-        memcpy(&data[true_random_vals], &val, sizeof(uint16_t));
-        true_random_vals+=sizeof(uint16_t);
-    }
-    if (size % 2) {
-        data[size-1] = get_random16() & 0xFF;
-    }
+    filled = stm32_rand_generate_nonblocking(data, size);
 #endif
+    while (size - filled >= sizeof(uint16_t)) {
+        const uint16_t val = get_random16();
+        memcpy(&data[filled], &val, sizeof(val));
+        filled += sizeof(val);
+    }
+    if (filled < size) {
+        data[filled] = get_random16() & 0xFF;
+    }
     return true;
 }
 
