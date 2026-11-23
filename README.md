@@ -2,9 +2,11 @@
 
 ## USV downstream payload safety (2026-10)
 
-This MIGO-OvO fork uses 26 companion payload fields in `Rover/USVPayload.h`, including `USV_LOOP/LTOT/ADS/PROTO`. Each field has its own 3-second age; receiving pump angles cannot renew a stale measurement. Only finite values from this vehicle's system ID/component 191 are cached. `USV_DONE/USV_FAIL` do not renew payload freshness.
+This MIGO-OvO fork uses 26 companion payload fields in `Rover/USVPayload.h`, including `USV_LOOP/LTOT/ADS/PROTO`. Each field has its own 3-second age; receiving pump angles cannot renew a stale measurement. Only finite values from this vehicle's system ID/component 191 are cached.
 
-Each GCS link maintains an independent round-robin cursor; insufficient transmit space does not advance the pending field. The 2 Hz scheduler, mission success/SKIP gate, timeout/link-loss HOLD, and MANUAL/RTL takeover policy remain intact. Versioned `USVE1:` STATUSTEXT events retain source 191 and chunk identities through the existing router.
+Each GCS link has its own round-robin cursor in `Rover/sensors.cpp`. Insufficient transmit space leaves that field pending until the next opportunity in the 2 Hz schedule. A payload field change must agree across `Rover/USVPayload.h`, `Rover/GCS_MAVLink_Rover.cpp` and `Rover/sensors.cpp`, the ROS bridge and the QGC FactGroup. Versioned `USVE1:` STATUSTEXT events retain source 191 and chunk identities through the existing router.
+
+`Rover/mode_auto.cpp` and `Rover/usv_sampling.cpp` handle station keeping and the `31021` sampling handshake for `MAV_CMD_NAV_SCRIPT_TIME(param1=1)`. Only a matching DONE or SKIP lets AUTO advance. Timeouts or link loss lead to HOLD while the sample is active. MANUAL or RTL takeover keeps the operator's selected mode. `COMMAND_LONG 31010` starts manual sampling. ROS owns concentration, sample records and maps.
 
 Tests: `tests/test_usv_payload_cache.py`, `tests/test_usv_sampling_safety.py`, `tests/check_usv_sitl_sampling.py --scenario all`, and `tests/check_usv_sitl_event_routing.py` with a freshly built SITL binary. Update with matching ROS/QGC/DetFirmware; software tests and Pixhawk6C compilation are not hardware or vessel acceptance. This downstream change is AI-assisted and is not submitted to upstream ArduPilot.
 

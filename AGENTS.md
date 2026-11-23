@@ -4,6 +4,8 @@ This document provides guidelines for AI assistants (ChatGPT, Claude, Copilot, G
 
 ArduPilot is safety-critical autopilot software controlling real vehicles. Every change must be correct, tested, and reviewable by human maintainers.
 
+For Rover waypoint sampling, payload telemetry and cross-repository verification in this fork, see [USV downstream payload safety](README.md#usv-downstream-payload-safety-2026-10).
+
 ---
 
 ## Table of Contents
