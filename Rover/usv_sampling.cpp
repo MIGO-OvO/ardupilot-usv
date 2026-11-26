@@ -13,7 +13,7 @@ constexpr uint32_t payload_timeout_ms = 3000;
 constexpr uint32_t owner_timeout_ms = 5000;
 }
 
-void ModeAuto::start_usv_sampling(const AP_Mission::Mission_Command &cmd)
+void ModeAuto::start_usv_sampling()
 {
     usv_sample = {};
     nav_scripting.done = false;
@@ -42,12 +42,6 @@ void ModeAuto::start_usv_sampling(const AP_Mission::Mission_Command &cmd)
             usv_sample.waypoint_index++;
         }
     }
-    const float extended_timeout = cmd.content.nav_script_time.arg1.get();
-    const uint8_t legacy_timeout = cmd.content.nav_script_time.timeout_s;
-    // Float16 stores whole seconds exactly through 2048.
-    usv_sample.timeout_s = extended_timeout >= 1 && extended_timeout <= 2048
-        ? uint16_t(extended_timeout)
-        : (legacy_timeout > 0 ? legacy_timeout : 255);
     if (++nav_scripting.id == 0) {
         ++nav_scripting.id;
     }
@@ -157,8 +151,6 @@ bool ModeAuto::verify_usv_sampling()
                (rover.usv_payload.last_update_ms == 0 ||
                 now - rover.usv_payload.last_update_ms > payload_timeout_ms)) {
         stop_usv_sampling("USV: sampling lost companion");
-    } else if (elapsed > uint32_t(usv_sample.timeout_s) * 1000U) {
-        stop_usv_sampling("USV: sampling exceeded time limit");
     } else if (nav_scripting.done) {
         return true;
     } else if (usv_sample.start_sent_ms != 0) {

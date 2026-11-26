@@ -16,8 +16,9 @@ import time
 os.environ['MAVLINK20'] = '1'
 from pymavlink import mavutil  # noqa: E402 (MAVLINK20 must be set before importing pymavlink)
 
-SCENARIOS = ('success', 'skip', 'failed_loiter', 'failed_hold', 'timeout', 'no_admission', 'link_loss', 'owner_loss',
-             'loiter_takeover', 'manual_takeover', 'rtl_takeover')
+DURATION_CASES = {'legacy_sampling': (0, 260), 'long_sampling': (2048, 2300)}
+SCENARIOS = ('success', 'skip', 'failed_loiter', 'failed_hold', 'no_admission', 'link_loss', 'owner_loss',
+             'loiter_takeover', 'manual_takeover', 'rtl_takeover', *DURATION_CASES)
 FRAME = struct.Struct('<BBQHHH')
 OFFER, READY, START, ACCEPTED, DONE, SKIP, FAILED_LOITER, FAILED_HOLD, CANCEL = range(1, 10)
 
@@ -30,8 +31,9 @@ def sampling(msg, kind):
 
 
 class Peer:
-    def __init__(self, connection):
+    def __init__(self, connection, speedup):
         self.connection = connection
+        self.tx_interval = min(0.15, 0.8 / speedup)
         self.payload_enabled = True
         self.owner = None
         self.last_tx = 0
@@ -58,14 +60,14 @@ class Peer:
     def wait(self, predicate, timeout=30):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if time.monotonic() - self.last_tx >= 0.15:
+            if time.monotonic() - self.last_tx >= self.tx_interval:
                 self.connection.mav.heartbeat_send(6, 8, 0, 0, 4)
                 if self.payload_enabled:
                     self.named('USV_PKT', 1)
                 if self.owner is not None:
                     self.sample_reply(ACCEPTED, self.owner)
                 self.last_tx = time.monotonic()
-            msg = self.connection.recv_match(blocking=True, timeout=0.1)
+            msg = self.connection.recv_match(blocking=True, timeout=min(0.1, self.tx_interval))
             if msg is None:
                 continue
             if msg.get_type() == 'MISSION_CURRENT':
@@ -85,6 +87,20 @@ class Peer:
             msg = self.wait(lambda m: m.get_type() == 'HEARTBEAT' and m.get_srcComponent() == 1, timeout=5)
             assert msg.custom_mode == expected, 'expected mode %s, got %s' % (expected, msg.custom_mode)
 
+    def assert_sampling_for(self, duration_s, speedup):
+        def fcu_time(msg):
+            return msg.get_type() == 'SYSTEM_TIME' and msg.get_srcComponent() == 1
+
+        deadline_ms = self.wait(fcu_time).time_boot_ms + duration_s * 1000
+
+        def reached_duration(msg):
+            assert not sampling(msg, CANCEL), f'sampling cancelled before {duration_s}s: {self.texts}'
+            if msg.get_type() == 'HEARTBEAT' and msg.get_srcComponent() == 1:
+                assert msg.custom_mode == 10, f'left AUTO before {duration_s}s: {self.texts}'
+            return fcu_time(msg) and msg.time_boot_ms >= deadline_ms
+
+        self.wait(reached_duration, timeout=duration_s * 2 / speedup + 30)
+
     def upload(self, timeout_s, extended=0):
         mav = self.connection.mav
         mav.mission_count_send(1, 1, 4)
@@ -103,6 +119,8 @@ class Peer:
 
 
 def scenario(binary, name, instance=178):
+    extended_timeout, duration_s = DURATION_CASES.get(name, (1800, 0))
+    speedup = 16 if duration_s else 2
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
         reservation.bind(('127.0.0.1', 0))
         port = reservation.getsockname()[1]
@@ -112,19 +130,19 @@ def scenario(binary, name, instance=178):
         defaults = pathlib.Path(directory) / 'boat.parm'
         defaults.write_text('FRAME_CLASS 2\nWP_RADIUS 0.1\nLOIT_RADIUS 2\n')
         with open(pathlib.Path(directory) / 'sitl.log', 'w') as output:
-            process = subprocess.Popen([str(binary), '--model', 'rover', '--speedup', '2', '--instance', str(instance),
-                                        '--defaults', str(defaults),
+            process = subprocess.Popen([str(binary), '--model', 'rover', '--speedup', str(speedup),
+                                        '--instance', str(instance), '--defaults', str(defaults),
                                         '--home', '-35.362938,149.165085,584,0',
                                         '--serial0', 'udpclient:127.0.0.1:%d' % port],
                                        cwd=directory, stdout=output, stderr=subprocess.STDOUT)
             try:
-                peer = Peer(connection)
+                peer = Peer(connection, speedup)
                 peer.wait(lambda m: m.get_type() == 'HEARTBEAT' and m.get_srcComponent() == 1)
                 connection.mav.request_data_stream_send(1, 1, 0, 4, 1)
                 connection.mav.param_set_send(1, 1, b'ARMING_CHECK', 0, 9)
                 peer.wait(lambda m: m.get_type() == 'GPS_RAW_INT' and m.fix_type >= 3, timeout=60)
                 peer.wait(lambda m: m.get_type() == 'EKF_STATUS_REPORT' and m.flags & 16, timeout=60)
-                peer.upload(1, 20 if name == 'timeout' else 60)
+                peer.upload(255, extended_timeout)
                 connection.mav.command_long_send(1, 1, 400, 0, 1, 21196, 0, 0, 0, 0, 0)
                 peer.wait(lambda m: m.get_type() == 'HEARTBEAT' and m.base_mode & 128)
                 connection.mav.set_mode_send(1, 1, 10)
@@ -142,13 +160,16 @@ def scenario(binary, name, instance=178):
                     peer.sample_reply(ACCEPTED, identity)
                     if name not in ('link_loss', 'owner_loss'):
                         peer.owner = identity
-                if name in ('success', 'skip'):
+                if name in ('success', 'skip') or duration_s:
                     peer.named('USV_DONE', identity[1])
                     peer.sample_reply(DONE, identity, component=190)
                     peer.sample_reply(DONE, (identity[0] ^ 1, *identity[1:]))
-                    peer.assert_mode_for(10, duration=1)
+                    if duration_s:
+                        peer.assert_sampling_for(duration_s, speedup)
+                    else:
+                        peer.assert_mode_for(10, duration=1)
                     assert peer.max_seq == 2
-                    peer.sample_reply(DONE if name == 'success' else SKIP, identity)
+                    peer.sample_reply(SKIP if name == 'skip' else DONE, identity)
                     peer.wait(lambda m: m.get_type() == 'MISSION_CURRENT' and m.seq == 3)
                 elif name in ('loiter_takeover', 'manual_takeover', 'rtl_takeover'):
                     takeover_mode = {'loiter_takeover': 5, 'manual_takeover': 0, 'rtl_takeover': 11}[name]
@@ -162,7 +183,6 @@ def scenario(binary, name, instance=178):
                     mode, reason = {
                         'failed_loiter': (5, 'USV: sampling failed, LOITER'),
                         'failed_hold': (4, 'USV: sampling failed, HOLD'),
-                        'timeout': (4, 'USV: sampling exceeded time limit, HOLD'),
                         'no_admission': (4, 'USV: sampling start unconfirmed, HOLD'),
                         'link_loss': (4, 'USV: sampling lost companion, HOLD'),
                         'owner_loss': (4, 'USV: sampling owner link lost, HOLD'),
@@ -180,7 +200,7 @@ def scenario(binary, name, instance=178):
                     peer.assert_mode_for(mode)
                     assert peer.max_seq == 2
                 assert peer.starts == 1
-                print(json.dumps({'scenario': name, 'sample_id': identity[1],
+                print(json.dumps({'scenario': name, 'sample_id': identity[1], 'duration_s': duration_s,
                                   'max_mission_seq': peer.max_seq, 'result': 'passed'}), flush=True)
             finally:
                 connection.close()

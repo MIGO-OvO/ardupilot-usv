@@ -1083,7 +1083,7 @@ void ModeAuto::do_nav_script_time(const AP_Mission::Mission_Command& cmd)
 {
     nav_scripting.command = cmd.content.nav_script_time.command;
     if (nav_scripting.command == 1) {
-        start_usv_sampling(cmd);
+        start_usv_sampling();
         return;
     }
     // call regular guided flight mode initialisation

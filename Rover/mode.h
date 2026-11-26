@@ -369,7 +369,7 @@ private:
     enum class SampleMessage : uint8_t {
         Offer = 1, Ready, Start, Accepted, Done, Skip, FailedLoiter, FailedHold, Cancel
     };
-    void start_usv_sampling(const AP_Mission::Mission_Command &cmd);
+    void start_usv_sampling();
     bool send_usv_sampling(SampleMessage type) const;
     void stop_usv_sampling(const char *reason, bool loiter = false);
     bool verify_usv_sampling();
@@ -380,7 +380,6 @@ private:
         uint64_t token;
         uint16_t waypoint_seq;
         uint16_t waypoint_index;
-        uint16_t timeout_s;
         uint32_t stable_since_ms;
         uint32_t offer_sent_ms;
         uint32_t start_sent_ms;

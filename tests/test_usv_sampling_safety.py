@@ -55,7 +55,7 @@ struct ModeAuto {
         int16_t arg3 = 0, arg4 = 0; } nav_scripting;
     unsigned native_starts = 0;
     bool native_done = false;
-    void start_usv_sampling(const AP_Mission::Mission_Command &) { native_starts++; }
+    void start_usv_sampling() { native_starts++; }
     bool verify_usv_sampling() { return native_done; }
     void do_nav_script_time(const AP_Mission::Mission_Command& cmd);
     bool verify_nav_script_time();
