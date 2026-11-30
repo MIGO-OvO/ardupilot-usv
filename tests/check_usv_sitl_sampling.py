@@ -18,7 +18,14 @@ from pymavlink import mavutil  # noqa: E402 (MAVLINK20 must be set before import
 
 DURATION_CASES = {'legacy_sampling': (0, 260), 'long_sampling': (2048, 2300)}
 SCENARIOS = ('success', 'skip', 'failed_loiter', 'failed_hold', 'no_admission', 'link_loss', 'owner_loss',
-             'loiter_takeover', 'manual_takeover', 'rtl_takeover', *DURATION_CASES)
+             'loiter_takeover', 'manual_takeover', 'rtl_takeover', 'skid_quiet_loiter', 'legacy_loiter_fallback',
+             *DURATION_CASES)
+BOAT_TIDE_PARMS = (
+    'FRAME_CLASS 2\nLOIT_USV_MODE 1\nWP_RADIUS 0.5\nLOIT_RADIUS 1.0\n'
+    'SERVO1_FUNCTION 73\nSERVO3_FUNCTION 74\n'
+    'CRUISE_SPEED 2.0\nCRUISE_THROTTLE 20\nWP_SPEED 1.2\n'
+    'SIM_TIDE_DIR 0\nSIM_TIDE_SPEED 0.25\n'
+)
 FRAME = struct.Struct('<BBQHHH')
 OFFER, READY, START, ACCEPTED, DONE, SKIP, FAILED_LOITER, FAILED_HOLD, CANCEL = range(1, 10)
 
@@ -40,6 +47,8 @@ class Peer:
         self.max_seq = 0
         self.starts = 0
         self.texts = []
+        self.record_servos = False
+        self.servo_samples = []
 
     def named(self, name, value, component=191, system=1):
         mav = self.connection.mav
@@ -77,6 +86,8 @@ class Peer:
             if msg.get_type() == 'STATUSTEXT':
                 self.texts.append(str(msg.text))
                 self.texts = self.texts[-12:]
+            if self.record_servos and msg.get_type() == 'SERVO_OUTPUT_RAW':
+                self.servo_samples.append((msg.servo1_raw, msg.servo3_raw))
             if predicate(msg):
                 return msg
         raise AssertionError('SITL wait timeout; recent status: ' + repr(self.texts))
@@ -120,7 +131,8 @@ class Peer:
 
 def scenario(binary, name, instance=178):
     extended_timeout, duration_s = DURATION_CASES.get(name, (1800, 0))
-    speedup = 16 if duration_s else 2
+    boat_test = name in ('skid_quiet_loiter', 'legacy_loiter_fallback')
+    speedup = 16 if duration_s else (4 if boat_test else 2)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
         reservation.bind(('127.0.0.1', 0))
         port = reservation.getsockname()[1]
@@ -128,9 +140,10 @@ def scenario(binary, name, instance=178):
         'udpin:127.0.0.1:%d' % port, source_system=255, source_component=190)
     with tempfile.TemporaryDirectory(prefix='usv-sitl-') as directory:
         defaults = pathlib.Path(directory) / 'boat.parm'
-        defaults.write_text('FRAME_CLASS 2\nWP_RADIUS 0.1\nLOIT_RADIUS 2\n')
+        defaults.write_text(BOAT_TIDE_PARMS if boat_test else 'FRAME_CLASS 2\nWP_RADIUS 0.1\nLOIT_RADIUS 2\n')
+        model = 'motorboat-skid' if boat_test else 'rover'
         with open(pathlib.Path(directory) / 'sitl.log', 'w') as output:
-            process = subprocess.Popen([str(binary), '--model', 'rover', '--speedup', str(speedup),
+            process = subprocess.Popen([str(binary), '--model', model, '--speedup', str(speedup),
                                         '--instance', str(instance), '--defaults', str(defaults),
                                         '--home', '-35.362938,149.165085,584,0',
                                         '--serial0', 'udpclient:127.0.0.1:%d' % port],
@@ -138,8 +151,13 @@ def scenario(binary, name, instance=178):
             try:
                 peer = Peer(connection, speedup)
                 peer.wait(lambda m: m.get_type() == 'HEARTBEAT' and m.get_srcComponent() == 1)
-                connection.mav.request_data_stream_send(1, 1, 0, 4, 1)
+                connection.mav.request_data_stream_send(1, 1, 0, 20 if boat_test else 4, 1)
                 connection.mav.param_set_send(1, 1, b'ARMING_CHECK', 0, 9)
+                if name == 'legacy_loiter_fallback':
+                    connection.mav.param_set_send(1, 1, b'LOIT_USV_MODE', 0, 9)
+                    peer.wait(lambda m: m.get_type() == 'PARAM_VALUE'
+                              and str(m.param_id).rstrip('\0') == 'LOIT_USV_MODE'
+                              and int(round(m.param_value)) == 0)
                 peer.wait(lambda m: m.get_type() == 'GPS_RAW_INT' and m.fix_type >= 3, timeout=60)
                 peer.wait(lambda m: m.get_type() == 'EKF_STATUS_REPORT' and m.flags & 16, timeout=60)
                 peer.upload(255, extended_timeout)
@@ -160,13 +178,28 @@ def scenario(binary, name, instance=178):
                     peer.sample_reply(ACCEPTED, identity)
                     if name not in ('link_loss', 'owner_loss'):
                         peer.owner = identity
-                if name in ('success', 'skip') or duration_s:
+                if name in ('success', 'skip', 'skid_quiet_loiter', 'legacy_loiter_fallback') or duration_s:
+                    if name == 'skid_quiet_loiter':
+                        peer.servo_samples.clear()
+                        peer.record_servos = True
+                        peer.assert_sampling_for(24, speedup)
+                        peer.record_servos = False
+                        assert len(peer.servo_samples) >= 20, (
+                            f'insufficient servo samples during quiet window: {len(peer.servo_samples)}')
+                        quiet_neutral = [s for s in peer.servo_samples if 1495 <= s[0] <= 1505 and 1495 <= s[1] <= 1505]
+                        assert len(quiet_neutral) >= 10, (
+                            f'expected neutral quiet drift inside expanded radius, got {peer.servo_samples[:15]}')
+                        for s1, s3 in peer.servo_samples:
+                            assert 1380 <= s1 <= 1620 and 1380 <= s3 <= 1620, (
+                                f'skid thrusters exceeded quiet envelope: servo1={s1}, servo3={s3}')
+                        assert any(abs(s1 - 1500) > 5 or abs(s3 - 1500) > 5 for s1, s3 in peer.servo_samples), (
+                            f'expected gentle outer recovery against tide, got {peer.servo_samples[-15:]}')
                     peer.named('USV_DONE', identity[1])
                     peer.sample_reply(DONE, identity, component=190)
                     peer.sample_reply(DONE, (identity[0] ^ 1, *identity[1:]))
                     if duration_s:
                         peer.assert_sampling_for(duration_s, speedup)
-                    else:
+                    elif name != 'skid_quiet_loiter':
                         peer.assert_mode_for(10, duration=1)
                     assert peer.max_seq == 2
                     peer.sample_reply(SKIP if name == 'skip' else DONE, identity)

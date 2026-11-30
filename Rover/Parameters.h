@@ -427,6 +427,9 @@ public:
     // FS GCS timeout trigger time
     AP_Float fs_gcs_timeout;
 
+    // USV skid-boat loiter mode (0: legacy ArduRover loiter, 1: smooth USV loiter)
+    AP_Int8 loit_usv_mode;
+
     class ModeCircle mode_circle;
 };
 

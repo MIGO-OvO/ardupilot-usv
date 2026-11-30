@@ -634,6 +634,13 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Path: mode_circle.cpp
     AP_SUBGROUPINFO(mode_circle, "CIRC", 57, ParametersG2, ModeCircle),
 
+    // @Param: LOIT_USV_MODE
+    // @DisplayName: USV boat loiter mode
+    // @Description: Selects station-keeping algorithm for skid-steering motorboats. Set to 0 to immediately fall back to legacy ArduRover LOITER without rebooting or reflashing.
+    // @Values: 0:Legacy ArduRover Loiter,1:USV Smooth Skid-Boat Loiter
+    // @User: Standard
+    AP_GROUPINFO("LOIT_USV_MODE", 58, ParametersG2, loit_usv_mode, 1),
+
     AP_GROUPEND
 };
 

@@ -36,9 +36,10 @@ bool ModeAuto::_enter()
 
 void ModeAuto::_exit()
 {
+    rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
 #if AP_SCRIPTING_ENABLED
-    if (_submode == SubMode::Sampling && usv_sample.start_sent_ms != 0 && !nav_scripting.done) {
-        send_usv_sampling(SampleMessage::Cancel);
+    if (_submode == SubMode::Sampling) {
+        cleanup_usv_sampling(true);
     }
     usv_sample.token = 0;
 #endif
@@ -127,7 +128,30 @@ void ModeAuto::update()
             break;
 
         case SubMode::Loiter:
+            rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
+            if (!check_trigger()) {
+                stop_vehicle();
+                break;
+            }
+            rover.mode_loiter.update();
+            break;
+
         case SubMode::Sampling:
+#if AP_SCRIPTING_ENABLED
+            if (!check_trigger()) {
+                stop_vehicle();
+                break;
+            }
+            if (nav_scripting.done) {
+                rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
+            } else if (usv_sample.start_sent_ms != 0 && usv_sample.owner_seen_ms != 0) {
+                rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::Quiet);
+            } else {
+                rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::Settle);
+            }
+#else
+            rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
+#endif
             rover.mode_loiter.update();
             break;
 
@@ -528,11 +552,12 @@ void ModeAuto::send_guided_position_target()
 bool ModeAuto::start_command(const AP_Mission::Mission_Command& cmd)
 {
 #if AP_SCRIPTING_ENABLED
-    if (_submode == SubMode::Sampling && !nav_scripting.done && AP_Mission::is_nav_cmd(cmd)) {
-        if (usv_sample.start_sent_ms != 0) {
-            send_usv_sampling(SampleMessage::Cancel);
+    if (_submode == SubMode::Sampling && AP_Mission::is_nav_cmd(cmd)) {
+        const bool cancel = !nav_scripting.done;
+        cleanup_usv_sampling(cancel);
+        if (cancel) {
+            start_stop();
         }
-        start_stop();
     }
 #endif
     switch (cmd.id) {
@@ -639,6 +664,11 @@ bool ModeAuto::start_command(const AP_Mission::Mission_Command& cmd)
 // exit_mission - callback function called from ap-mission when the mission has completed
 void ModeAuto::exit_mission()
 {
+#if AP_SCRIPTING_ENABLED
+    if (_submode == SubMode::Sampling) {
+        cleanup_usv_sampling(!nav_scripting.done);
+    }
+#endif
     // play a tone
     AP_Notify::events.mission_complete = 1;
     // send message

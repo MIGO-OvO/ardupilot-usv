@@ -372,6 +372,7 @@ private:
     void start_usv_sampling();
     bool send_usv_sampling(SampleMessage type) const;
     void stop_usv_sampling(const char *reason, bool loiter = false);
+    void cleanup_usv_sampling(bool cancel_active);
     bool verify_usv_sampling();
 
     bool wp_followed_by_sampling;
@@ -678,12 +679,49 @@ public:
     void update() override;
     void set_target(const Location &target) { _destination = target; }
 
+    enum class SamplingPhase : uint8_t {
+        None = 0,
+        Settle = 1,
+        Quiet = 2,
+    };
+    void set_sampling_phase(SamplingPhase phase) { _sampling_phase = phase; }
+    SamplingPhase get_sampling_phase() const { return _sampling_phase; }
+    bool use_usv_boat_loiter() const;
+
+    struct BoatLoiterInput {
+        float distance_m;
+        float bearing_cd;
+        float yaw_cd;
+        float loiter_radius_m;
+        float speed_gain;
+        float default_speed_ms;
+        int8_t loiter_type;
+        SamplingPhase sampling_phase;
+    };
+
+    struct BoatLoiterTarget {
+        bool within_radius;
+        bool reversing;
+        bool bailout_active;
+        float desired_yaw_cd;
+        float desired_speed_ms;
+        float turn_rate_max_degs;
+        float steer_limit_norm;
+        float throttle_limit_pct;
+    };
+
+    static BoatLoiterTarget calc_boat_loiter_target(
+        const BoatLoiterInput &in,
+        bool prev_within_radius,
+        bool prev_reversing,
+        bool prev_bailout);
+
     // attributes of the mode
     bool is_autopilot_mode() const override { return true; }
 
     // return desired heading (in degrees) and cross track error (in meters) for reporting to ground station (NAV_CONTROLLER_OUTPUT message)
-    float wp_bearing() const override { return _desired_yaw_cd * 0.01f; }
-    float nav_bearing() const override { return _desired_yaw_cd * 0.01f; }
+    float wp_bearing() const override;
+    float nav_bearing() const override { return wrap_360(_desired_yaw_cd * 0.01f); }
     float crosstrack_error_m() const override { return 0.0f; }
 
     // return desired location
@@ -695,9 +733,19 @@ public:
 protected:
 
     bool _enter() override;
+    void _exit() override;
+    void update_boat();
 
     Location _destination;      // target location to hold position around
     float _desired_speed;       // desired speed (ramped down from initial speed to zero)
+    bool _within_radius = false;        // spatial hysteresis state for inside/outside loiter circle
+    bool _reversing = false;            // hysteresis state for LOIT_TYPE=0 forward/reverse selection
+    bool _bailout_active = false;       // true when sampling drift exceeded emergency bailout radius
+    SamplingPhase _sampling_phase = SamplingPhase::None; // current USV sampling stage
+    bool _steer_capped_left = false;    // soft envelope limit flag from previous tick for anti-windup
+    bool _steer_capped_right = false;   // soft envelope limit flag from previous tick for anti-windup
+    bool _thr_capped_low = false;       // soft envelope limit flag from previous tick for anti-windup
+    bool _thr_capped_high = false;      // soft envelope limit flag from previous tick for anti-windup
 };
 
 class ModeManual : public Mode

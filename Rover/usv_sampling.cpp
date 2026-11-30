@@ -11,6 +11,12 @@ constexpr uint32_t settle_timeout_ms = 30000;
 constexpr uint32_t request_timeout_ms = 10000;
 constexpr uint32_t payload_timeout_ms = 3000;
 constexpr uint32_t owner_timeout_ms = 5000;
+constexpr float quiet_radius_mult = 2.0f;
+constexpr float quiet_radius_offset_m = 1.0f;
+constexpr float bailout_radius_mult = 3.5f;
+constexpr float bailout_radius_margin_m = 2.0f;
+constexpr float abort_radius_mult = 4.5f;
+constexpr float abort_radius_margin_m = 2.0f;
 }
 
 void ModeAuto::start_usv_sampling()
@@ -47,6 +53,7 @@ void ModeAuto::start_usv_sampling()
     }
     nav_scripting.start_ms = AP_HAL::millis();
     rover.mode_loiter.set_target(usv_sample.waypoint);
+    rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::Settle);
     _submode = SubMode::Sampling;
     GCS_SEND_TEXT(MAV_SEVERITY_INFO, "USV: settling at sampling WP %u", seq);
 }
@@ -120,15 +127,23 @@ bool ModeAuto::handle_usv_sampling_message(const mavlink_message_t &msg, GCS_MAV
     return true;
 }
 
-void ModeAuto::stop_usv_sampling(const char *reason, bool loiter)
+void ModeAuto::cleanup_usv_sampling(bool cancel_active)
 {
-    if (usv_sample.start_sent_ms != 0) {
+    rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
+    if (cancel_active && usv_sample.start_sent_ms != 0 && !nav_scripting.done) {
         send_usv_sampling(SampleMessage::Cancel);
     }
+    usv_sample = {};
+}
+
+void ModeAuto::stop_usv_sampling(const char *reason, bool loiter)
+{
+    const Location sample_wp = usv_sample.waypoint;
+    cleanup_usv_sampling(true);
     start_stop();
     if (loiter && rover.ekf_position_ok() && !rover.failsafe.ekf &&
         rover.set_mode(rover.mode_loiter, ModeReason::FAILSAFE)) {
-        rover.mode_loiter.set_target(usv_sample.waypoint);
+        rover.mode_loiter.set_target(sample_wp);
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "%s, LOITER", reason);
     } else {
         rover.set_mode(rover.mode_hold, ModeReason::FAILSAFE);
@@ -152,12 +167,20 @@ bool ModeAuto::verify_usv_sampling()
                 now - rover.usv_payload.last_update_ms > payload_timeout_ms)) {
         stop_usv_sampling("USV: sampling lost companion");
     } else if (nav_scripting.done) {
+        rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
         return true;
     } else if (usv_sample.start_sent_ms != 0) {
+        const float base_r = MAX(g2.loit_radius.get(), 0.0f);
+        const float quiet_r = MAX(base_r * quiet_radius_mult, base_r + quiet_radius_offset_m);
+        const float bailout_r = MAX(base_r * bailout_radius_mult, quiet_r + bailout_radius_margin_m);
+        const float abort_r = MAX(base_r * abort_radius_mult, bailout_r + abort_radius_margin_m);
         if (usv_sample.owner_seen_ms == 0 && now - usv_sample.start_sent_ms > request_timeout_ms) {
             stop_usv_sampling("USV: sampling start unconfirmed");
         } else if (usv_sample.owner_seen_ms != 0 && now - usv_sample.owner_seen_ms > owner_timeout_ms) {
             stop_usv_sampling("USV: sampling owner link lost");
+        } else if (rover.mode_loiter.use_usv_boat_loiter() &&
+                   rover.current_loc.get_distance(usv_sample.waypoint) > abort_r) {
+            stop_usv_sampling("USV: sampling drift exceeded limit", true);
         }
     } else if (elapsed > settle_timeout_ms && usv_sample.offer_sent_ms == 0) {
         stop_usv_sampling("USV: sampling waypoint did not settle");
