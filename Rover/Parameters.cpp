@@ -644,8 +644,8 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
 #if AP_ROVER_USV_NAV_ENABLED
     // @Param: USV_NAV_MODE
     // @DisplayName: Skid boat AUTO navigation assistance
-    // @Description: Enables low speed guidance and one bounded turn recovery on forward AUTO waypoint legs up to 0.6 m/s. Requires a healthy compass. Heading faults, loss of navigation, blockage or failed recovery switch to HOLD. HOLD does not maintain position.
-    // @Values: 0:Standard navigation,1:Assisted navigation
+    // @Description: Forward skid boat AUTO waypoints up to 0.6 m/s. Requires a healthy compass. Mode 2 adds damped tracking and may automatically restart propulsion once after a brief magnetic disturbance or spin, while still in AUTO. Unresolved faults switch to HOLD. HOLD does not maintain position or automatically restart.
+    // @Values: 0:Standard navigation,1:Assisted navigation,2:Damped guidance with automatic recovery
     // @User: Advanced
     AP_GROUPINFO("USV_NAV_MODE", 59, ParametersG2, usv_nav_mode, 0),
 #endif

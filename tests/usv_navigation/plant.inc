@@ -9,6 +9,9 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
     static const float heel = radians(atof(getenv("USV_HEEL")));
     static const float phase = atof(getenv("USV_PHASE"));
     static const float jam_end = atof(getenv("USV_JAM"));
+    static const float mag_end = atof(getenv("USV_MAG_END"));
+    static const float mag_again = atof(getenv("USV_MAG_AGAIN"));
+    static const bool step = atoi(getenv("USV_STEP"));
     static const int fault = atoi(getenv("USV_MAG"));
     static float omega, motor_l, motor_r;
     static uint64_t start_us, next_us;
@@ -21,7 +24,7 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
         fprintf(trace, "t,sim_s,n,e,vn,ve,yaw,rate,roll,left,right,wind,force_l,force_r,mag,fault,jam\n");
     }
     const float t = start_us ? (time_now_us - start_us) * 1.0e-6f : 0;
-    const float ramp = constrain_float((t - 4) / 2, 0, 1);
+    const float ramp = step ? float(t >= 12 && t < 42) : constrain_float((t - 4) / 2, 0, 1);
     const float east_wind = ramp * wind * (1 + 0.18f * sinf(0.51f*t+phase) + 0.10f * sinf(1.37f*t+2*phase));
     const auto thrust = [](int pwm) {
         const float x = constrain_float((pwm - 1500)*0.002f, -1, 1);
@@ -60,7 +63,7 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
     update_position();
     time_advance();
     update_mag_field_bf();
-    const bool injected = fault && t >= 20;
+    const bool injected = fault && t >= 20 && (is_zero(mag_end) || t < mag_end || (mag_again > 0 && t >= mag_again));
     if (injected && fault != 3) {
         Vector3f field = dcm * mag_bf;
         field.xy().rotate(radians(165.0f));

@@ -7,7 +7,7 @@
 bool ModeAuto::update_usv_navigation(float nudge_speed_max)
 {
     const auto &wp = g2.wp_nav;
-    bool enabled = g2.usv_nav_mode == 1 && rover.control_mode == this &&
+    bool enabled = (g2.usv_nav_mode == 1 || g2.usv_nav_mode == 2) && rover.control_mode == this &&
                    hal.util->get_soft_armed() && rover.is_boat() && g2.motors.have_skid_steering() &&
                    !g2.sailboat.sail_enabled() && _submode == SubMode::WP &&
                    mission.get_current_nav_id() == MAV_CMD_NAV_WAYPOINT &&
@@ -18,6 +18,10 @@ bool ModeAuto::update_usv_navigation(float nudge_speed_max)
     enabled = enabled && !g2.avoid.limits_active();
 #endif
     const bool trigger_off = enabled && !check_trigger();
+    if (usv_nav.waiting != USVStop::None && (!enabled || trigger_off || g2.usv_nav_mode != 2)) {
+        usv_hold(USVStop::Navigation);
+        return true;
+    }
     if (!enabled || trigger_off) {
         // A transient avoidance or pilot override must not grant another attempt on this leg.
         if (usv_nav.last_ms != 0) {
@@ -38,6 +42,13 @@ bool ModeAuto::update_usv_navigation(float nudge_speed_max)
         usv_hold(reason);
         return true;
     }
+    if (usv_nav.waiting != USVStop::None) {
+        attitude_control.relax_I();
+        g2.pos_control.get_vel_pid().reset_I();
+        g2.motors.set_throttle(0);
+        g2.motors.set_steering(0);
+        return true;
+    }
 
     // The AUTO trigger was checked above, and position control already applied avoidance.
     Mode::calc_throttle(speed, false);
@@ -45,9 +56,59 @@ bool ModeAuto::update_usv_navigation(float nudge_speed_max)
     return true;
 }
 
+void ModeAuto::usv_pause(USVStop reason, const Location &loc)
+{
+    auto &s = usv_nav;
+    s.waiting = reason;
+    s.attempted = true;
+    s.mission_ms = mission.last_change_time_ms();
+    s.waypoint = mission.get_current_nav_index();
+    s.pause_loc = loc;
+    s.pause_yaw = s.yaw;
+    s.elapsed_s = 0;
+    s.quiet_s = 0;
+    s.budget = radians(180);
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "USV: %s, AUTO paused", reason == USVStop::Spin ? "spin" : "compass");
+}
+
+ModeAuto::USVStop ModeAuto::usv_check_pause(const Location &loc, float direction_error, float strength, float rate)
+{
+    auto &s = usv_nav;
+    const float dt = rover.G_Dt;
+    s.elapsed_s += dt;
+    s.budget -= fabsf(rate) * dt;
+    s.pause_yaw = wrap_PI(s.pause_yaw + rate * dt);
+    // A plausible field alone is insufficient if the EKF has realigned while stopped.
+    if (rover.failsafe.bits || AP::gps().status() < AP_GPS_FixType::FIX_3D ||
+        AP_HAL::millis() - AP::gps().last_message_time_ms() > 1000 ||
+        s.pause_loc.get_distance(loc) > 3 || fabsf(wrap_PI(s.yaw - s.pause_yaw)) > radians(15)) {
+        return USVStop::Navigation;
+    }
+    if (s.elapsed_s >= 8 || s.budget <= 0) {
+        return s.waiting;
+    }
+    // With the props neutral, wind can still rotate a healthy hull. Require a
+    // tighter stop for a suspected propulsion fault than for magnetic recovery.
+    const float quiet_rate = s.waiting == USVStop::Spin ? radians(5) : radians(10);
+    const bool quiet = strength >= 200 && strength <= 850 && direction_error < radians(20) &&
+                       fabsf(rate) < quiet_rate && AP_HAL::millis() - AP::compass().last_update_ms() < 250;
+    s.quiet_s = quiet ? s.quiet_s + dt : 0;
+    if (s.quiet_s >= 2) {
+        s.recovering = s.waiting == USVStop::Spin;
+        s.waiting = USVStop::None;
+        s.resumed = true;
+        s.count = 0;
+        s.elapsed_s = 0;
+        s.filtered_rate = s.cross_speed = s.bias = s.slip = s.trim = s.weight = 0;
+        GCS_SEND_TEXT(MAV_SEVERITY_NOTICE, "USV: stable, resuming AUTO");
+    }
+    return USVStop::None;
+}
+
 ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate)
 {
     auto &s = usv_nav;
+    const bool adaptive = g2.usv_nav_mode == 2;
     Vector3f vel;
     Location loc;
     if (rover.failsafe.ekf || !rover.ekf_position_ok() || !ahrs.get_location(loc) || !ahrs.get_velocity_NED(vel)) {
@@ -83,15 +144,32 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
         s.field_dir = direction;
     }
     const float strength = field.length();
-    const bool bad_field = !isfinite(strength) || strength < 185 || strength > 875 ||
-                           fabsf(wrap_PI(direction - s.field_dir)) > radians(50);
+    const float direction_error = fabsf(wrap_PI(direction - s.field_dir));
+    if (!isfinite(strength) || !isfinite(direction_error)) {
+        return USVStop::Compass;
+    }
+    const bool bad_field = strength < 185 || strength > 875 || direction_error > radians(50);
     s.bad_field_s = bad_field ? s.bad_field_s + dt : 0;
-    if ((bad_field && (s.last_ms == 0 || s.recovering)) || s.bad_field_s > 0.4f) {
+    if (bad_field && (s.last_ms == 0 || s.recovering || s.waiting == USVStop::Spin)) {
         return USVStop::Compass;
     }
     s.yaw = yaw;
     s.reset_ms = reset_ms;
     s.last_ms = now;
+    if (s.waiting != USVStop::None) {
+        speed = turn_rate = 0;
+        const USVStop result = usv_check_pause(loc, direction_error, strength, rate);
+        if (result != USVStop::None || s.waiting != USVStop::None) {
+            return result;
+        }
+    } else if (s.bad_field_s > 0.4f) {
+        if (!adaptive || s.attempted || rover.failsafe.bits) {
+            return USVStop::Compass;
+        }
+        usv_pause(USVStop::Compass, loc);
+        speed = turn_rate = 0;
+        return USVStop::None;
+    }
 
     const float ground = vel.xy().length();
     const float peak = fabsf(g2.motors.get_steering()) / 4500 + fabsf(g2.motors.get_throttle()) / 100;
@@ -120,6 +198,10 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
     // At low speed use cross-track position instead of noisy GPS course.
     if (!s.recovering && !bad_field && fabsf(xt) < 1.5f && fabsf(rate) < radians(10) &&
         ground > 0.04f && !g2.motors.limit.steer_left && !g2.motors.limit.steer_right) {
+        // Unwind a stale crab angle quickly when the cross-track error reverses.
+        if (adaptive && xt * s.trim < 0 && fabsf(xt) > 0.1f) {
+            s.trim *= expf(-0.44f * dt);
+        }
         s.trim += dt * constrain_float(0.11f * xt - 0.01f * s.trim, -0.04f, 0.04f);
         s.trim = constrain_float(s.trim, -0.75f, 0.75f);
     }
@@ -132,14 +214,24 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
         if (s.attempted || bad_field || peak >= 0.95f) {
             return USVStop::Spin;
         }
+        if (adaptive) {
+            if (rover.failsafe.bits) {
+                return USVStop::Spin;
+            }
+            usv_pause(USVStop::Spin, loc);
+            speed = turn_rate = 0;
+            return USVStop::None;
+        }
         s.attempted = s.recovering = true;
         attitude_control.get_steering_rate_pid().reset_I();
         g2.pos_control.get_vel_pid().reset_I();
-        s.budget = fabsf(error) + radians(35);
         s.elapsed_s = 0;
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "USV: spin, correcting heading");
     }
     if (s.recovering) {
+        if (is_zero(s.elapsed_s)) {
+            s.budget = fabsf(error) + radians(35);
+        }
         s.elapsed_s += dt;
         s.budget -= fabsf(rate) * dt;
         if (s.budget < 0 || s.elapsed_s > 9) {
@@ -148,6 +240,7 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
         if (fabsf(error) < radians(8) && fabsf(rate) < radians(10)) {
             s.recovering = false;
             s.count = 0;
+            s.elapsed_s = 0;
         }
     }
 
@@ -159,7 +252,23 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
     const float desired = attitude_control.get_turn_rate_from_heading(yaw + 0.28f * error, radians(35));
     turn_rate = (1 - s.weight) * turn_rate + s.weight * desired;
     turn_rate = turn_rate * (1 - 0.18f * slow * settled) - 0.16f * slow * settled * rate;
-    if (s.recovering || s.weight > 0.2f || (fabsf(speed) < 0.025f && _distance_to_destination > 3)) {
+    if (adaptive && !s.recovering && !bad_field) {
+        // Damping uses measured yaw rate and lateral velocity, never a differenced GPS bearing.
+        s.filtered_rate += dt / (0.25f + dt) * (rate - s.filtered_rate);
+        const float lateral = vel.y * cosf(course) - vel.x * sinf(course);
+        s.cross_speed += dt / (0.35f + 0.3f * slow + dt) * (lateral - s.cross_speed);
+        const float blend = constrain_float((radians(60) - fabsf(error)) / radians(25), 0, 1) *
+                            constrain_float((radians(25) - fabsf(rate)) / radians(10), 0, 1);
+        const float correction = constrain_float((1.8f - 0.95f * slow) * s.cross_speed + 0.20f * (1 - slow) * xt,
+                                                 -radians(10), radians(10));
+        turn_rate -= blend * ((0.78f - 0.23f * slow) * s.filtered_rate + correction);
+    }
+    if (adaptive && s.resumed && !s.recovering && s.elapsed_s < 5) {
+        s.elapsed_s += dt;
+        speed = constrain_float(speed, 0, 0.12f * s.elapsed_s);
+    }
+    if (s.recovering || s.weight > 0.2f || (adaptive && max_speed < 0.2f) ||
+        (fabsf(speed) < 0.025f && _distance_to_destination > 3)) {
         auto &pid = g2.pos_control.get_vel_pid();
         pid.set_integrator(pid.get_i() * expf(-dt / 0.85f));
     }

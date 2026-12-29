@@ -54,6 +54,18 @@ void ModeAuto::_exit()
 
 void ModeAuto::update()
 {
+#if AP_ROVER_USV_NAV_ENABLED
+    // Do not advance the mission or accept a drifting arrival while waiting for a restart.
+    if (usv_nav.waiting != USVStop::None) {
+        if (!hal.util->get_soft_armed() || _submode != SubMode::WP || mission.state() != AP_Mission::MISSION_RUNNING ||
+            usv_nav.mission_ms != mission.last_change_time_ms() || usv_nav.waypoint != mission.get_current_nav_index()) {
+            usv_hold(USVStop::Navigation);
+        } else {
+            navigate_to_waypoint();
+        }
+        return;
+    }
+#endif
     // check if mission exists (due to being cleared while disarmed in AUTO,
     // if no mission, then stop...needs mode change out of AUTO, mission load,
     // and change back to AUTO to run a mission at this point
@@ -354,6 +366,11 @@ bool ModeAuto::get_desired_location(Location& destination) const
 // set desired location to drive to
 bool ModeAuto::set_desired_location(const Location &destination, Location next_destination)
 {
+#if AP_ROVER_USV_NAV_ENABLED
+    if (usv_nav.waiting != USVStop::None) {
+        return false;
+    }
+#endif
     // call parent
     if (!Mode::set_desired_location(destination, next_destination)) {
         return false;

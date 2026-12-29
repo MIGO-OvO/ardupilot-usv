@@ -341,7 +341,13 @@ private:
         float yaw, field_dir, bad_field_s;
         float slip, trim, weight, bias;
         float blocked_s, net, swept, budget, elapsed_s;
-        bool recovering, attempted;
+        float filtered_rate, cross_speed;
+        USVStop waiting;
+        uint32_t mission_ms;
+        uint16_t waypoint;
+        Location pause_loc;
+        float quiet_s, pause_yaw;
+        bool recovering, attempted, resumed;
     } usv_nav {};
     struct USVSample {
         float net, swept, distance, bearing;
@@ -350,6 +356,8 @@ private:
     USVSample usv_history[181]; // 36 s at 5 Hz
     bool usv_spin_detected(uint32_t now, float max_speed);
     USVStop usv_adjust_navigation(float &speed, float &turn_rate);
+    void usv_pause(USVStop reason, const Location &loc);
+    USVStop usv_check_pause(const Location &loc, float direction_error, float strength, float rate);
     void usv_set_steering(float turn_rate);
     void usv_hold(USVStop reason);
 #endif

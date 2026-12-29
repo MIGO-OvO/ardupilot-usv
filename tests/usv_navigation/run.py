@@ -11,9 +11,6 @@ import socket
 import subprocess
 import time
 
-os.environ['MAVLINK20'] = '1'
-from pymavlink import mavutil  # noqa: E402
-
 HOME = (-35.362938, 149.165085)
 LENGTH = 27.0
 # m/s northward task, east wind m/s, left and right gain, heel deg, magnetic fault
@@ -36,7 +33,20 @@ CASES = {
     'turn': (0.36, 8, 1, 0.60, 7, 0),
     'noisy': (0.10, 8, 1, 0.60, 7, 0),
     'mag_dir': (0.36, 0, 1, 1, 0, 2),
+    'mag_clear': (0.36, 0, 1, 1, 0, 1),
+    'dir_clear': (0.36, 0, 1, 1, 0, 2),
+    'all_clear': (0.36, 8, 1, 0.60, 7, 1),
+    'mag_repeat': (0.36, 0, 1, 1, 0, 1),
+    'mag_flicker': (0.36, 0, 1, 1, 0, 1),
+    'mag_late': (0.36, 0, 1, 1, 0, 1),
+    'jam_long': (0.36, 0, 1, 1, 0, 0),
+    'wind_step': (0.36, 8, 1, 0.60, 7, 0),
+    'slow_step': (0.10, 8, 1, 0.60, 7, 0),
 }
+MODES = {'base': 0, 'los': 1, 'pid': 2, 'no_i': 0}
+JAM_END = {'jam': 21, 'transient': 18, 'jam_long': 60}
+MAG_END = {'mag_clear': 23, 'dir_clear': 23, 'all_clear': 23, 'mag_repeat': 23, 'mag_flicker': 22, 'mag_late': 30}
+MAG_AGAIN = {'mag_repeat': 31, 'mag_flicker': 23}
 PARAMS = """FRAME_CLASS 2
 INS_ACCOFFS_X 0.001
 INS_ACCOFFS_Y 0.001
@@ -177,7 +187,10 @@ def read_csv(path):
         return [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
 
 
-def one(binary, root, case, variant, repeat, speedup, instance):
+def one(binary, root, case, variant, repeat, speedup, instance, takeover=None):
+    os.environ['MAVLINK20'] = '1'
+    from pymavlink import mavutil
+
     speed, wind, left, right, heel, fault = CASES[case]
     duration = 145 if speed > 0.2 else 405
     if fault:
@@ -187,7 +200,8 @@ def one(binary, root, case, variant, repeat, speedup, instance):
     phase = repeat * 2.0 * math.pi / 3
     env = dict(os.environ, USV_LAB='1', USV_WIND=str(wind), USV_LEFT=str(left),
                USV_RIGHT=str(right), USV_HEEL=str(heel), USV_MAG=str(fault), USV_PHASE=str(phase),
-               USV_JAM=str({'jam': 21, 'transient': 18}.get(case, 0)))
+               USV_JAM=str(JAM_END.get(case, 0)), USV_MAG_END=str(MAG_END.get(case, 0)),
+               USV_MAG_AGAIN=str(MAG_AGAIN.get(case, 0)), USV_STEP=str(int(case in ('wind_step', 'slow_step'))))
     env.pop('USV_RESET_DUE', None)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(('127.0.0.1', 0))
@@ -196,8 +210,8 @@ def one(binary, root, case, variant, repeat, speedup, instance):
     extra = 'SIM_GPS1_VERR_X 0.28\nSIM_GPS1_VERR_Y 0.28\n' if case == 'noisy' else ''
     velocity_i = 0 if variant == 'no_i' else 0.1
     params = PARAMS.replace('PSC_VEL_I 0.1\n', f'PSC_VEL_I {velocity_i}\n')
-    if variant == 'los':
-        extra += 'USV_NAV_MODE 1\n'
+    if MODES[variant]:
+        extra += f'USV_NAV_MODE {MODES[variant]}\n'
     (path / 'boat.parm').write_text(params + f'WP_SPEED {speed}\n' + extra)
     heading = 160 if case == 'turn' else 0
     args = [str(binary), '--model', 'motorboat-skid', '--speedup', str(min(10, speedup)), '--instance', str(instance),
@@ -207,7 +221,7 @@ def one(binary, root, case, variant, repeat, speedup, instance):
         proc = subprocess.Popen(args, cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
         peer = Link(conn, proc, speedup)
         try:
-            peer.start(speed, velocity_i, int(variant == 'los'))
+            peer.start(speed, velocity_i, MODES[variant])
             start = peer.clock
             if speedup > 10:
                 conn.mav.param_set_send(1, 1, b'SIM_SPEEDUP', speedup, 9)
@@ -215,6 +229,12 @@ def one(binary, root, case, variant, repeat, speedup, instance):
                           and abs(m.param_value - speedup) < 0.01, timeout=5)
             deadline = start + duration
             outcome = 'timeout'
+            if takeover is not None:
+                peer.wait(lambda m: m.get_type() == 'STATUSTEXT' and 'AUTO paused' in m.text)
+                conn.mav.set_mode_send(1, 1, takeover)
+                peer.wait(lambda m: peer.mode == takeover, timeout=5)
+                deadline = peer.clock + 10
+                outcome = 'takeover'
 
             def finished(m):
                 nonlocal outcome, deadline
@@ -229,6 +249,10 @@ def one(binary, root, case, variant, repeat, speedup, instance):
                 return peer.clock >= deadline
 
             peer.wait(finished, timeout=max(60, duration * 6 / speedup))
+            if takeover is not None:
+                modes = [v for _, k, v in peer.events if k == 'MODE']
+                if modes[modes.index(10):] != [10, takeover] or any('resuming AUTO' in str(e) for e in peer.events):
+                    raise RuntimeError(f'failed takeover: {peer.events}')
         finally:
             (path / 'events.json').write_text(json.dumps(peer.events, indent=1))
             proc.terminate()
@@ -244,7 +268,7 @@ def one(binary, root, case, variant, repeat, speedup, instance):
         raise RuntimeError(f'incomplete data: {path}')
     meta = dict(case=case, variant=variant, repeat=repeat, phase=phase, inputs=CASES[case], speedup=speedup,
                 length=LENGTH, outcome=outcome, start=start, end=peer.clock, limit=duration,
-                heading=heading, sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+                heading=heading, takeover=takeover, sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
     (path / 'run.json').write_text(json.dumps(meta, indent=1))
     print(path.name, outcome, 't/N/E/max|E|/yaw/sum|deg|', [round(x, 2) for x in (
         truth[-1]['t'], truth[-1]['n'], truth[-1]['e'], max(abs(r['e']) for r in truth),
@@ -256,13 +280,18 @@ def main():
     parser.add_argument('binary', type=pathlib.Path)
     parser.add_argument('output', type=pathlib.Path)
     parser.add_argument('--cases', choices=CASES, nargs='+', default=list(CASES))
-    parser.add_argument('--variants', choices=['base', 'los', 'no_i'], nargs='+', default=['base', 'los'])
+    parser.add_argument('--variants', choices=MODES, nargs='+', default=['base', 'los', 'pid'])
     parser.add_argument('--repeat', type=int, default=1)
     parser.add_argument('--speedup', type=int, default=25)
-    parser.add_argument('--instance', type=int, default=60)
+    parser.add_argument('--instance', type=int, default=5)
     parser.add_argument('--jobs', type=int, default=6)
+    parser.add_argument('--takeovers', action='store_true', help='only test interruptions during a temporary magnetic fault')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    if args.takeovers:
+        for index, mode in enumerate((0, 4, 5, 11)):
+            one(args.binary.resolve(), args.output, 'mag_clear', 'pid', index, args.speedup, args.instance+index, mode)
+        return
     cases = [(c, v, n) for n in range(args.repeat) for c in args.cases for v in args.variants]
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
         futures = [pool.submit(one, args.binary.resolve(), args.output, *trial, args.speedup, args.instance+i)
