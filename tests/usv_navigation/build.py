@@ -6,11 +6,13 @@ import subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BASE = '0b33a7fa31af0bfbdc31c0df4683c9d6ca11659a'
 
 
 def git(repo, *args):
     return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+
+
+BASE = git(ROOT, 'rev-parse', 'HEAD')
 
 
 def export(repo, sha, path):
@@ -22,18 +24,24 @@ def export(repo, sha, path):
 
 
 def stage(work):
-    # Never patch a checkout. Re-read both insertion sites from the recorded revision.
+    # Only inject disturbances and record the real AUTO controller in the disposable copy.
     if work == ROOT or git(work, 'rev-parse', 'HEAD') != BASE or not (work / '.usv-lab-copy').is_file():
         raise ValueError('not the disposable lab tree')
     hooks = [('libraries/SITL/SIM_Sailboat.cpp', '    // update wind\n', 'plant.inc'),
              ('libraries/AP_NavEKF3/AP_NavEKF3_MagFusion.cpp',
               '    // Vehicles that can use a zero sideslip assumption (Planes) are a special case\n', 'yaw_injection.inc'),
-             ('Rover/mode.cpp', '    // pass desired speed to throttle controller\n', 'controller.inc')]
+             ('Rover/usv_navigation.cpp', '    const bool trigger_off = enabled && !check_trigger();\n', 'trace.inc')]
     for name, anchor, code in hooks:
         src = git(ROOT, 'show', BASE + ':' + name) + '\n'
         if src.count(anchor) != 1:
             raise ValueError(name)
-        (work / name).write_text(src.replace(anchor, (HERE / code).read_text() + '\n' + anchor))
+        src = src.replace(anchor, (HERE / code).read_text() + '\n' + anchor)
+        if code == 'trace.inc':
+            record = '    if (reason != USVStop::None) {\n'
+            if src.count(record) != 1:
+                raise ValueError(record)
+            src = src.replace(record, '    record_nav(speed, turn_rate, reason);\n' + record)
+        (work / name).write_text(src)
 
 
 def build(work, jobs):

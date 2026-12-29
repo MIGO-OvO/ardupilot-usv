@@ -430,6 +430,10 @@ public:
     // USV skid-boat loiter mode (0: legacy ArduRover loiter, 1: smooth USV loiter)
     AP_Int8 loit_usv_mode;
 
+#if AP_ROVER_USV_NAV_ENABLED
+    AP_Int8 usv_nav_mode;
+#endif
+
     class ModeCircle mode_circle;
 };
 

@@ -436,6 +436,12 @@ void Mode::navigate_to_waypoint()
     }
 #endif
 
+#if AP_ROVER_USV_NAV_ENABLED
+    if (this == &rover.mode_auto && rover.mode_auto.update_usv_navigation(nudge_speed_max)) {
+        return;
+    }
+#endif
+
     // pass desired speed to throttle controller
     // do not do simple avoidance because this is already handled in the position controller
     calc_throttle(g2.wp_nav.get_speed(), false);

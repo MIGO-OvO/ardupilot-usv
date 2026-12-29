@@ -36,6 +36,9 @@ bool ModeAuto::_enter()
 
 void ModeAuto::_exit()
 {
+#if AP_ROVER_USV_NAV_ENABLED
+    usv_nav = {};
+#endif
     rover.mode_loiter.set_sampling_phase(ModeLoiter::SamplingPhase::None);
 #if AP_SCRIPTING_ENABLED
     if (_submode == SubMode::Sampling) {
@@ -86,6 +89,11 @@ void ModeAuto::update()
         mission.update();
     }
 
+#if AP_ROVER_USV_NAV_ENABLED
+    if (_submode != SubMode::WP || !hal.util->get_soft_armed()) {
+        usv_nav = {};
+    }
+#endif
     switch (_submode) {
         case SubMode::WP:
         {
@@ -351,6 +359,9 @@ bool ModeAuto::set_desired_location(const Location &destination, Location next_d
         return false;
     }
 
+#if AP_ROVER_USV_NAV_ENABLED
+    usv_nav = {};
+#endif
     _submode = SubMode::WP;
 
     return true;

@@ -40,6 +40,12 @@ def evaluate(directory):
     if fault == 3:
         check(any('injected yaw reset' in str(e[2]) for e in events), 'no EKF injection')
         check(max(abs((b['yaw']-a['yaw']+180) % 360-180) for a, b in zip(nav, nav[1:])) > 150, 'no AHRS jump')
+    assisted = meta['variant'] == 'los'
+    check(any(r['enabled'] for r in nav) == assisted, 'incorrect controller path')
+    if assisted and case in ('transient', 'jam'):
+        check(any(r['recovery'] for r in nav), 'no spin recovery')
+    if assisted and case == 'jam':
+        check(mode == 'hold' and nav[-1]['action'] == 3, 'missed spin exit')
     if meta['variant'] == 'no_i':
         check(all(r['lat_i'] == 0 and r['weight'] == 0 and r['bias'] == 0 for r in nav), 'unexpected I or assistance')
     if case == 'loss':
@@ -49,6 +55,8 @@ def evaluate(directory):
     active = [r for r in truth if r['sim_s'] <= end]
     check(len(active) > 80, 'short active trace')
     distance = math.hypot(meta['length'] - active[-1]['n'], active[-1]['e'])
+    if assisted and not fault and case not in ('loss', 'jam'):
+        check(mode == 'reached' and distance <= 3.0, 'assisted mission did not reach its target')
     elapsed = active[-1]['t']
     integral = 0
     absolute = 0
@@ -126,6 +134,7 @@ def score(root, expected, baseline=None):
             check(set(pair) == {'base', 'los'}, f'unpaired {key}')
             ref, params = pair['base']
             test, actual = pair['los']
+            params += b'USV_NAV_MODE 1\n'
         else:
             check(set(pair) == {'no_i'}, f'expected only no_i {key}')
             base = baseline / f'{key[0]}-base-{key[1]}'

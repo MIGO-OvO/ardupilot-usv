@@ -25,6 +25,7 @@ extern const AP_HAL::HAL& hal;
 // update navigation
 void AR_WPNav_OA::update(float dt)
 {
+    _path_clear = false;
 #if AP_OAPATHPLANNER_ENABLED
     // exit immediately if no current location, origin or destination
     Location current_loc;
@@ -147,6 +148,7 @@ void AR_WPNav_OA::update(float dt)
 
     // call parent update
     AR_WPNav::update(dt);
+    _path_clear = !_oa_active;
 }
 
 // set desired location and (optionally) next_destination

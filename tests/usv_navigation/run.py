@@ -139,14 +139,14 @@ class Link:
             mav.mission_item_int_send(1, 1, msg.seq, 6, 16, 0, 1, 0, 0, 0, 0,
                                       round(lat * 1e7), round(HOME[1] * 1e7), 0)
 
-    def start(self, speed, velocity_i):
+    def start(self, speed, velocity_i, enabled):
         mav = self.conn.mav
         self.wait(lambda m: m.get_type() == 'HEARTBEAT')
         mav.request_data_stream_send(1, 1, 0, 3, 1)
         self.wait(lambda m: m.get_type() == 'GPS_RAW_INT' and m.fix_type >= 3)
         self.wait(lambda m: m.get_type() == 'EKF_STATUS_REPORT' and m.flags & 16 and self.clock >= 20)
         for key, expected in [('ARMING_SKIPCHK', 0), ('WP_SPEED', speed), ('PSC_VEL_I', velocity_i),
-                              ('SERVO1_FUNCTION', 73), ('SERVO3_FUNCTION', 74)]:
+                              ('USV_NAV_MODE', enabled), ('SERVO1_FUNCTION', 73), ('SERVO3_FUNCTION', 74)]:
             for _ in range(4):
                 mav.param_request_read_send(1, 1, key.encode(), -1)
                 until = self.clock + 3
@@ -185,7 +185,7 @@ def one(binary, root, case, variant, repeat, speedup, instance):
     path = root / f'{case}-{variant}-{repeat}'
     path.mkdir(parents=True)
     phase = repeat * 2.0 * math.pi / 3
-    env = dict(os.environ, USV_LAB='1', USV_CONTROL=variant, USV_WIND=str(wind), USV_LEFT=str(left),
+    env = dict(os.environ, USV_LAB='1', USV_WIND=str(wind), USV_LEFT=str(left),
                USV_RIGHT=str(right), USV_HEEL=str(heel), USV_MAG=str(fault), USV_PHASE=str(phase),
                USV_JAM=str({'jam': 21, 'transient': 18}.get(case, 0)))
     env.pop('USV_RESET_DUE', None)
@@ -196,6 +196,8 @@ def one(binary, root, case, variant, repeat, speedup, instance):
     extra = 'SIM_GPS1_VERR_X 0.28\nSIM_GPS1_VERR_Y 0.28\n' if case == 'noisy' else ''
     velocity_i = 0 if variant == 'no_i' else 0.1
     params = PARAMS.replace('PSC_VEL_I 0.1\n', f'PSC_VEL_I {velocity_i}\n')
+    if variant == 'los':
+        extra += 'USV_NAV_MODE 1\n'
     (path / 'boat.parm').write_text(params + f'WP_SPEED {speed}\n' + extra)
     heading = 160 if case == 'turn' else 0
     args = [str(binary), '--model', 'motorboat-skid', '--speedup', str(min(10, speedup)), '--instance', str(instance),
@@ -205,7 +207,7 @@ def one(binary, root, case, variant, repeat, speedup, instance):
         proc = subprocess.Popen(args, cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
         peer = Link(conn, proc, speedup)
         try:
-            peer.start(speed, velocity_i)
+            peer.start(speed, velocity_i, int(variant == 'los'))
             start = peer.clock
             if speedup > 10:
                 conn.mav.param_set_send(1, 1, b'SIM_SPEEDUP', speedup, 9)

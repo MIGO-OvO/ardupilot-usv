@@ -291,6 +291,10 @@ public:
 #if AP_SCRIPTING_ENABLED
     bool handle_usv_sampling_message(const mavlink_message_t &msg, GCS_MAVLINK &link);
 #endif
+#if AP_ROVER_USV_NAV_ENABLED
+    // Returns true when the AUTO boat controller has handled the motor commands.
+    bool update_usv_navigation(float nudge_speed_max);
+#endif
 
     // 
     void init_reversed_flag() override {
@@ -329,6 +333,26 @@ protected:
     } _submode;
 
 private:
+
+#if AP_ROVER_USV_NAV_ENABLED
+    enum class USVStop : uint8_t { None, YawReset, Compass, Spin, Blocked, Navigation };
+    struct USVNav {
+        uint32_t last_ms, reset_ms, sample_ms, count;
+        float yaw, field_dir, bad_field_s;
+        float slip, trim, weight, bias;
+        float blocked_s, net, swept, budget, elapsed_s;
+        bool recovering, attempted;
+    } usv_nav {};
+    struct USVSample {
+        float net, swept, distance, bearing;
+    };
+    // Keep the ring outside the resettable state. Only entries since count=0 are read.
+    USVSample usv_history[181]; // 36 s at 5 Hz
+    bool usv_spin_detected(uint32_t now, float max_speed);
+    USVStop usv_adjust_navigation(float &speed, float &turn_rate);
+    void usv_set_steering(float turn_rate);
+    void usv_hold(USVStop reason);
+#endif
 
     bool check_trigger(void);
     bool start_loiter();

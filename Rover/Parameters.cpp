@@ -641,6 +641,15 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @User: Standard
     AP_GROUPINFO("LOIT_USV_MODE", 58, ParametersG2, loit_usv_mode, 1),
 
+#if AP_ROVER_USV_NAV_ENABLED
+    // @Param: USV_NAV_MODE
+    // @DisplayName: Skid boat AUTO navigation assistance
+    // @Description: Enables low speed guidance and one bounded turn recovery on forward AUTO waypoint legs up to 0.6 m/s. Requires a healthy compass. Heading faults, loss of navigation, blockage or failed recovery switch to HOLD. HOLD does not maintain position.
+    // @Values: 0:Standard navigation,1:Assisted navigation
+    // @User: Advanced
+    AP_GROUPINFO("USV_NAV_MODE", 59, ParametersG2, usv_nav_mode, 0),
+#endif
+
     AP_GROUPEND
 };
 

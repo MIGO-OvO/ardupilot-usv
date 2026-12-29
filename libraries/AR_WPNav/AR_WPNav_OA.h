@@ -11,6 +11,9 @@ public:
     // update navigation
     void update(float dt) override;
 
+    // Only true after the last update passed control to the original leg without a pivot.
+    bool tracking_original_leg() const { return _path_clear && !_pivot.active(); }
+
     // set desired location and (optionally) next_destination
     // next_destination should be provided if known to allow smooth cornering
     bool set_desired_location(const Location &destination, Location next_destination = Location()) override WARN_IF_UNUSED;
@@ -33,6 +36,7 @@ private:
     void update_oa_distance_and_bearing_to_destination();
 
     // object avoidance variables
+    bool _path_clear = false;
     bool _oa_active;                // true if we should use alternative destination to avoid obstacles
     Location _origin_oabak;         // backup of _origin so it can be restored when oa completes
     Location _destination_oabak;    // backup of _desitnation so it can be restored when oa completes
