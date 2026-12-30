@@ -657,8 +657,8 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     AP_GROUPINFO("USV_NAV_OPT", 60, ParametersG2, usv_nav_options, 10),
 
     // @Param: USV_NAV_LOOK
-    // @DisplayName: Minimum survey lookahead
-    // @Description: Minimum lookahead for adaptive guidance on a straight survey leg
+    // @DisplayName: Nominal survey lookahead
+    // @Description: Lookahead at small cross-track error. Capture can halve it, subject to speed and position accuracy limits.
     // @Range: 0.5 3
     // @Units: m
     // @Increment: 0.1

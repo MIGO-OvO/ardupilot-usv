@@ -329,8 +329,9 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
     } else if (survey) {
         s.trim *= expf(-dt / 5);
     }
-    const float look_min = survey ? constrain_float(g2.usv_nav_look, 0.5f, 3.0f) : 0.8f;
-    const float lookahead = MAX(look_min, MAX(max_speed * 3, MIN(3.0f, s.hacc)));
+    const float nominal = survey ? constrain_float(g2.usv_nav_look, 0.5f, 3.0f) : 0.8f;
+    const float capture = constrain_float((fabsf(xt) - 0.08f) / 0.2f, 0, 1);
+    const float lookahead = MAX(nominal * (survey ? 1 - 0.5f * capture : 1), MAX(max_speed * 3, MIN(3.0f, s.hacc)));
     const float los = wrap_PI(course - atan2f(xt, lookahead) - s.slip - s.trim);
     const float error = wrap_PI(los - yaw);
     s.net += rate * dt;
@@ -377,6 +378,11 @@ ModeAuto::USVStop ModeAuto::usv_adjust_navigation(float &speed, float &turn_rate
                                                            0.28f * slow * settled, 1);
     s.weight += constrain_float((guidance ? target : 0) - s.weight, -dt * 0.4f, dt * 2);
     const float desired = attitude_control.get_turn_rate_from_heading(yaw + 0.28f * error, radians(35));
+    if (survey && guidance && s.hacc > 0.5f && !s.recovering) {
+        const float noise = constrain_float((s.hacc - 0.5f) / 1.0f, 0, 1);
+        const float heading = attitude_control.get_turn_rate_from_heading(yaw + 0.12f * error, radians(18));
+        turn_rate += 0.7f * noise * (heading - turn_rate);
+    }
     turn_rate = (1 - s.weight) * turn_rate + s.weight * desired;
     turn_rate = turn_rate * (1 - 0.18f * slow * settled) - 0.16f * slow * settled * rate;
     if (damping && !s.recovering && trusted) {
@@ -528,6 +534,7 @@ void ModeAuto::usv_set_steering(float turn_rate)
     const bool survey = s.mode == 3;
     const bool calibrated = survey && (s.options & Calibrated);
     const bool learn = !survey || (!calibrated && (s.options & Learn) && s.good_s > 5 && !s.verifying &&
+                                   s.hacc <= 1.0f && fabsf(s.trim) < radians(5) &&
                                    s.forward_s >= 2 && AP_HAL::millis() - s.last_forward_ms < 500 &&
                                    !limit.throttle_upper && !limit.throttle_lower && fabsf(s.cross_speed) < 0.04f &&
                                    fabsf(g2.wp_nav.crosstrack_error_m()) < 0.3f && fabsf(s.slip) < radians(5));
