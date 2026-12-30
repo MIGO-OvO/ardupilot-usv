@@ -335,7 +335,14 @@ protected:
 private:
 
 #if AP_ROVER_USV_NAV_ENABLED
-    enum class USVStop : uint8_t { None, YawReset, Compass, Spin, Blocked, Navigation };
+    enum class USVStop : uint8_t {
+        None, YawReset, Compass, Spin, Blocked, Navigation, NoProgress, OffTrack, Propulsion, Imbalance
+    };
+    enum class USVTrust : uint8_t { Normal, Degraded, Failed, Verifying };
+    enum USVOption : uint8_t { Restart = 1, Damping = 2, Learn = 4, Guidance = 8, Calibrated = 16 };
+    struct USVProgress {
+        float elapsed, expected, distance, along, cross, path, high_demand, differential, uncertainty;
+    };
     struct USVNav {
         uint32_t last_ms, reset_ms, sample_ms, count;
         float yaw, field_dir, bad_field_s;
@@ -348,6 +355,13 @@ private:
         Location pause_loc;
         float quiet_s, pause_yaw;
         bool recovering, attempted, resumed;
+        int8_t mode, options;
+        USVTrust trust;
+        float residual, innovation, good_s, hacc, forward_s, ff, efficiency;
+        float authority_s, verify_s, verify_distance;
+        bool verifying;
+        uint32_t log_ms, last_forward_ms;
+        USVProgress progress;
     } usv_nav {};
     struct USVSample {
         float net, swept, distance, bearing;
@@ -360,6 +374,9 @@ private:
     USVStop usv_check_pause(const Location &loc, float direction_error, float strength, float rate);
     void usv_set_steering(float turn_rate);
     void usv_hold(USVStop reason);
+    USVStop usv_check_integrity(float step, bool reset, float reset_angle, bool &bad_field);
+    USVStop usv_check_progress(float course, float xt, float ground, float peak, float speed);
+    void usv_log(USVStop reason, float speed, float turn_rate);
 #endif
 
     bool check_trigger(void);

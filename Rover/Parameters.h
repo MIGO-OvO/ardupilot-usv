@@ -432,6 +432,10 @@ public:
 
 #if AP_ROVER_USV_NAV_ENABLED
     AP_Int8 usv_nav_mode;
+    AP_Int8 usv_nav_options;
+    AP_Float usv_nav_look;
+    AP_Float usv_ff_low;
+    AP_Float usv_ff_high;
 #endif
 
     class ModeCircle mode_circle;

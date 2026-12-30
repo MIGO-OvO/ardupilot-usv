@@ -644,10 +644,42 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
 #if AP_ROVER_USV_NAV_ENABLED
     // @Param: USV_NAV_MODE
     // @DisplayName: Skid boat AUTO navigation assistance
-    // @Description: Forward skid boat AUTO waypoints up to 0.6 m/s. Requires a healthy compass. Mode 2 adds damped tracking and may automatically restart propulsion once after a brief magnetic disturbance or spin, while still in AUTO. Unresolved faults switch to HOLD. HOLD does not maintain position or automatically restart.
-    // @Values: 0:Standard navigation,1:Assisted navigation,2:Damped guidance with automatic recovery
+    // @Description: Forward skid boat AUTO waypoints up to 0.6 m/s. Requires a healthy compass. Mode 2 and mode 3 with USV_NAV_OPT bit 0 may restart propulsion once while still in AUTO. HOLD does not maintain position or automatically restart.
+    // @Values: 0:Standard navigation,1:Assisted navigation,2:Damped guidance with automatic recovery,3:Survey with integrity and progress checks
     // @User: Advanced
     AP_GROUPINFO("USV_NAV_MODE", 59, ParametersG2, usv_nav_mode, 0),
+
+    // @Param: USV_NAV_OPT
+    // @DisplayName: Survey navigation options
+    // @Description: Mode 3 only. Bit 0 permits one automatic restart in a clear operating area after a short disturbance. Calibrated feedforward excludes online trim. Integrity and progress checks are always active in mode 3.
+    // @Bitmask: 0:Permit automatic recovery,1:Velocity damping,2:Temporary differential trim,3:Adaptive guidance,4:Calibrated differential feedforward
+    // @User: Advanced
+    AP_GROUPINFO("USV_NAV_OPT", 60, ParametersG2, usv_nav_options, 10),
+
+    // @Param: USV_NAV_LOOK
+    // @DisplayName: Minimum survey lookahead
+    // @Description: Minimum lookahead for adaptive guidance on a straight survey leg
+    // @Range: 0.5 3
+    // @Units: m
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("USV_NAV_LOOK", 61, ParametersG2, usv_nav_look, 1.6),
+
+    // @Param: USV_FF_LOW
+    // @DisplayName: Low thrust differential trim
+    // @Description: Calibrated fraction of forward throttle at 5 percent throttle or less. Positive increases left thrust demand. Requires USV_NAV_OPT bit 4.
+    // @Range: -0.3 0.3
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("USV_FF_LOW", 62, ParametersG2, usv_ff_low, 0),
+
+    // @Param: USV_FF_HIGH
+    // @DisplayName: High thrust differential trim
+    // @Description: Calibrated fraction of forward throttle at 25 percent throttle or more. Interpolates from USV_FF_LOW. Requires USV_NAV_OPT bit 4.
+    // @Range: -0.3 0.3
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("USV_FF_HIGH", 63, ParametersG2, usv_ff_high, 0),
 #endif
 
     AP_GROUPEND
