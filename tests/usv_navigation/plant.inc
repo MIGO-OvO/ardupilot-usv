@@ -13,6 +13,13 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
     static const float mag_again = atof(getenv("USV_MAG_AGAIN"));
     static const bool step = atoi(getenv("USV_STEP"));
     static const int fault = atoi(getenv("USV_MAG"));
+    static const float current = atof(getenv("USV_CURRENT"));
+    static const float dead = atof(getenv("USV_DEAD"));
+    static const float offset = atof(getenv("USV_OFFSET"));
+    static const bool blocked = atoi(getenv("USV_BLOCK"));
+    static const bool gust = atoi(getenv("USV_GUST"));
+    static uint32_t seed;
+    static float noise;
     static float omega, motor_l, motor_r;
     static uint64_t start_us, next_us;
     static FILE *trace = fopen("truth.csv", "w");
@@ -25,10 +32,17 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
     }
     const float t = start_us ? (time_now_us - start_us) * 1.0e-6f : 0;
     const float ramp = step ? float(t >= 12 && t < 42) : constrain_float((t - 4) / 2, 0, 1);
-    const float east_wind = ramp * wind * (1 + 0.18f * sinf(0.51f*t+phase) + 0.10f * sinf(1.37f*t+2*phase));
+    if (gust && start_us && time_now_us >= next_us) {
+        if (!seed) {
+            seed = 1 + unsigned(phase * 1000);
+        }
+        seed = 1664525U * seed + 1013904223U;
+        noise = 0.94f * noise + 0.06f * (float(seed >> 8) / 8388608 - 1);
+    }
+    const float east_wind = ramp * wind * (1 + 0.18f * sinf(0.51f*t+phase) + 0.10f * sinf(1.37f*t+2*phase) + 2 * noise);
     const auto thrust = [](int pwm) {
         const float x = constrain_float((pwm - 1500)*0.002f, -1, 1);
-        return 22.0f * copysignf(MAX(0.0f, fabsf(x)-0.032f)/0.968f, x);
+        return 22.0f * copysignf(MAX(0.0f, fabsf(x)-dead)/(1-dead), x);
     };
     // Heel moves the centre of mass to starboard and reduces port immersion.
     const float bias = sinf(heel);
@@ -48,15 +62,24 @@ if (motor_connected && skid_steering && getenv("USV_LAB")) {
     const float ay = c*east_wind - v;
     const float fx = 0.6125f * 0.030f * ax * fabsf(ax);
     const float fy = 0.6125f * 0.055f * ay * fabsf(ay);
-    const float surge = motor_l + motor_r + fx - (5 + 4*fabsf(u))*u;
-    const float sway = fy - (10 + 18*fabsf(v))*v;
+    const float through_u = u - s * current * ramp;
+    const float through_v = v - c * current * ramp;
+    const float surge = motor_l + motor_r + fx - (5 + 4*fabsf(through_u))*through_u;
+    const float sway = fy - (10 + 18*fabsf(through_v))*through_v;
     const float torque = 0.18f*(motor_l - motor_r) + y_cg*(motor_l + motor_r) +
                          0.065f*fy - (1.35f + 0.85f*fabsf(omega))*omega;
     omega += torque * dt / 0.58f;
     const float roll_rate = (heel-roll) / 0.65f;
     gyro = Vector3f(roll_rate, sinf(roll)*omega, cosf(roll)*omega);
     dcm.from_euler(roll + dt*roll_rate, 0, yaw + dt*omega);
-    const Vector3f a((c*surge - s*sway)/12, (s*surge + c*sway)/12, 0);
+    Vector3f a((c*surge - s*sway)/12, (s*surge + c*sway)/12, 0);
+    // A lateral impulse early in the leg creates capture error without changing GPS truth.
+    if (t >= 1 && t < 3) {
+        a.y += offset;
+    }
+    if (blocked && t >= 8) {
+        a = -velocity_ef / 0.3f;
+    }
     accel_body = dcm.transposed() * (a + Vector3f(0, 0, -GRAVITY_MSS));
     velocity_ef += a * dt;
     position += (velocity_ef * dt).todouble();
